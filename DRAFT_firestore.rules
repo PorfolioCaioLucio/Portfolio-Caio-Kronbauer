@@ -1,0 +1,221 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable Hardened Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidCalendarFields(hour, day, month, year) {
+      return hour is int && hour >= 0 && hour <= 23 &&
+        day is int && day >= 1 && day <= 31 &&
+        month is int && month >= 1 && month <= 12 &&
+        year is int && year >= 2026 && year <= 2100;
+    }
+
+    function isValidPortfolioStats(data) {
+      return data.keys().hasAll([
+        'totalClicks',
+        'lastClickedAt',
+        'lastClickHour',
+        'lastClickDay',
+        'lastClickMonth',
+        'lastClickYear'
+      ]) &&
+      data.keys().hasOnly([
+        'totalClicks',
+        'lastClickedAt',
+        'lastClickHour',
+        'lastClickDay',
+        'lastClickMonth',
+        'lastClickYear'
+      ]) &&
+      data.totalClicks is int && data.totalClicks >= 1 &&
+      data.lastClickedAt is timestamp &&
+      isValidCalendarFields(
+        data.lastClickHour,
+        data.lastClickDay,
+        data.lastClickMonth,
+        data.lastClickYear
+      );
+    }
+
+    function isValidPortfolioClick(data) {
+      return data.keys().hasAll([
+        'clickedAt',
+        'hour',
+        'minute',
+        'day',
+        'month',
+        'year',
+        'formattedDate',
+        'source'
+      ]) &&
+      data.keys().hasOnly([
+        'clickedAt',
+        'hour',
+        'minute',
+        'day',
+        'month',
+        'year',
+        'formattedDate',
+        'source'
+      ]) &&
+      data.clickedAt is timestamp &&
+      isValidCalendarFields(data.hour, data.day, data.month, data.year) &&
+      data.minute is int && data.minute >= 0 && data.minute <= 59 &&
+      data.formattedDate is string &&
+      data.formattedDate.size() >= 10 &&
+      data.formattedDate.size() <= 32 &&
+      data.formattedDate.matches('^[0-9]{2}/[0-9]{2}/[0-9]{4} [0-9]{2}:[0-9]{2}$') &&
+      data.source is string &&
+      data.source.size() == 16 &&
+      data.source == 'portfolio-button';
+    }
+
+    function isValidCheckoutOrder(data) {
+      return data.keys().hasAll([
+        'orderCode',
+        'userId',
+        'customerEmail',
+        'ownerCopyEmail',
+        'customerName',
+        'phone',
+        'deliveryMode',
+        'address',
+        'notes',
+        'items',
+        'itemCount',
+        'totalPrice',
+        'status',
+        'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'orderCode',
+        'userId',
+        'customerEmail',
+        'ownerCopyEmail',
+        'customerName',
+        'phone',
+        'deliveryMode',
+        'address',
+        'notes',
+        'items',
+        'itemCount',
+        'totalPrice',
+        'status',
+        'createdAt'
+      ]) &&
+      data.orderCode is string &&
+      data.orderCode.size() >= 1 &&
+      data.orderCode.size() <= 128 &&
+      data.userId is string &&
+      data.userId.size() >= 1 &&
+      data.userId.size() <= 128 &&
+      data.userId == request.auth.uid &&
+      data.customerEmail is string &&
+      data.customerEmail.size() >= 3 &&
+      data.customerEmail.size() <= 160 &&
+      data.ownerCopyEmail is string &&
+      data.ownerCopyEmail.size() == 21 &&
+      data.ownerCopyEmail == 'caio.kron87@gmail.com' &&
+      data.customerName is string &&
+      data.customerName.size() >= 1 &&
+      data.customerName.size() <= 100 &&
+      data.phone is string &&
+      data.phone.size() >= 4 &&
+      data.phone.size() <= 40 &&
+      data.deliveryMode is string &&
+      data.deliveryMode.size() >= 6 &&
+      data.deliveryMode.size() <= 8 &&
+      data.deliveryMode in ['pickup', 'delivery'] &&
+      data.address is string &&
+      data.address.size() >= 1 &&
+      data.address.size() <= 200 &&
+      data.notes is string &&
+      data.notes.size() <= 300 &&
+      data.items is list &&
+      data.items.size() >= 1 &&
+      data.items.size() <= 30 &&
+      data.items[0] is map &&
+      data.itemCount is int &&
+      data.itemCount >= 1 &&
+      data.itemCount <= 200 &&
+      (data.totalPrice is int || data.totalPrice is float) &&
+      data.totalPrice > 0 &&
+      data.totalPrice <= 100000 &&
+      data.status is string &&
+      data.status.size() == 9 &&
+      data.status == 'confirmed' &&
+      data.createdAt is timestamp;
+    }
+
+    // Portfolio Click Counter Summary (/portfolioStats/porfolio)
+    match /portfolioStats/{statId} {
+      allow get: if isValidId(statId) && statId == 'porfolio';
+      allow list: if false;
+      allow create: if isValidId(statId) &&
+        statId == 'porfolio' &&
+        isValidPortfolioStats(incoming()) &&
+        incoming().totalClicks == 1 &&
+        incoming().lastClickedAt == request.time;
+      allow update: if isValidPortfolioStats(incoming()) &&
+        isValidId(statId) &&
+        statId == 'porfolio' &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'totalClicks',
+          'lastClickedAt',
+          'lastClickHour',
+          'lastClickDay',
+          'lastClickMonth',
+          'lastClickYear'
+        ]) &&
+        incoming().totalClicks == existing().totalClicks + 1 &&
+        incoming().lastClickedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Individual Portfolio Click Events (/portfolioClicks/{clickId})
+    match /portfolioClicks/{clickId} {
+      allow get: if isValidId(clickId);
+      allow list: if existing().clickedAt >= timestamp.date(2026, 1, 1);
+      allow create: if isValidId(clickId) &&
+        isValidPortfolioClick(incoming()) &&
+        incoming().clickedAt == request.time &&
+        getAfter(/databases/$(database)/documents/portfolioStats/porfolio).data.lastClickedAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Authenticated Customer Checkout Orders (/orders/{orderId})
+    match /orders/{orderId} {
+      allow get: if isSignedIn() &&
+        isValidId(orderId) &&
+        existing().userId == request.auth.uid;
+      allow list: if isSignedIn() &&
+        existing().userId == request.auth.uid;
+      allow create: if isSignedIn() &&
+        isValidId(orderId) &&
+        isValidCheckoutOrder(incoming()) &&
+        incoming().orderCode == orderId &&
+        incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+  }
+}
